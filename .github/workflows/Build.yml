@@ -42,6 +42,20 @@ jobs:
           Write-Host "== built libs =="
           Get-ChildItem plugin-sdk\output -Recurse -Filter *.lib -ErrorAction SilentlyContinue | ForEach-Object FullName
 
+      - name: Add include dirs missing from the old project file
+        shell: pwsh
+        run: |
+          @'
+          <Project>
+            <ItemDefinitionGroup>
+              <ClCompile>
+                <AdditionalIncludeDirectories>$(PLUGIN_SDK_DIR)\plugin_sa\game_sa\enums;$(PLUGIN_SDK_DIR)\plugin_sa\game_sa\rw;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+              </ClCompile>
+            </ItemDefinitionGroup>
+          </Project>
+          '@ | Set-Content -Path Directory.Build.targets -Encoding utf8
+          Get-Content Directory.Build.targets
+
       - name: Build VCMarkersSA
         shell: pwsh
         run: |

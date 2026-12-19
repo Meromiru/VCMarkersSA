@@ -42,18 +42,47 @@ jobs:
           Write-Host "== built libs =="
           Get-ChildItem plugin-sdk\output -Recurse -Filter *.lib -ErrorAction SilentlyContinue | ForEach-Object FullName
 
-      - name: Add include dirs missing from the old project file
+      - name: Copy plugin-sdk compile settings to the mod build
         shell: pwsh
         run: |
-          @'
-          <Project>
-            <ItemDefinitionGroup>
-              <ClCompile>
-                <AdditionalIncludeDirectories>$(PLUGIN_SDK_DIR)\plugin_sa\game_sa\enums;$(PLUGIN_SDK_DIR)\plugin_sa\game_sa\rw;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-              </ClCompile>
-            </ItemDefinitionGroup>
-          </Project>
-          '@ | Set-Content -Path Directory.Build.targets -Encoding utf8
+          $proj = Get-ChildItem plugin-sdk -Recurse -Filter 'plugin_sa*.vcxproj' | Select-Object -First 1
+          $dir = $proj.DirectoryName
+          [xml]$x = Get-Content $proj.FullName
+          $grp = $x.Project.ItemDefinitionGroup | Where-Object { $_.Condition -like '*Release*Win32*' } | Select-Object -First 1
+          Write-Host "== plugin_sa ClCompile settings (Release|Win32) =="
+          Write-Host $grp.ClCompile.OuterXml
+          Write-Host "== RenderWare / base headers found =="
+          Get-ChildItem plugin-sdk -Recurse -Include rwcore.h,rwplcore.h,PluginBase.h,RenderWare.h | ForEach-Object FullName
+          $defs = @()
+          if ($grp.ClCompile.PreprocessorDefinitions) {
+            $defs = @($grp.ClCompile.PreprocessorDefinitions -split ';' | Where-Object { $_ -and $_ -notlike '%(*' -and $_ -notlike '*$(*' })
+          }
+          $incs = @()
+          if ($grp.ClCompile.AdditionalIncludeDirectories) {
+            foreach ($i in ($grp.ClCompile.AdditionalIncludeDirectories -split ';')) {
+              if (-not $i -or $i -like '%(*') { continue }
+              $i = $i.Replace('$(ProjectDir)', "$dir\")
+              if ($i -notlike '*$(*' -and -not [IO.Path]::IsPathRooted($i)) { $i = Join-Path $dir $i }
+              $incs += $i
+            }
+          }
+          Get-ChildItem plugin-sdk -Recurse -Include rwcore.h,PluginBase.h | ForEach-Object { $incs += $_.DirectoryName }
+          $incs += "$env:PLUGIN_SDK_DIR\plugin_sa\game_sa\enums"
+          $defStr = ($defs | Select-Object -Unique) -join ';'
+          $incStr = ($incs | Select-Object -Unique) -join ';'
+          $lines = @(
+            '<Project>',
+            '  <ItemDefinitionGroup>',
+            '    <ClCompile>',
+            "      <AdditionalIncludeDirectories>$incStr;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>",
+            "      <PreprocessorDefinitions>$defStr;%(PreprocessorDefinitions)</PreprocessorDefinitions>",
+            '    </ClCompile>',
+            '  </ItemDefinitionGroup>',
+            '</Project>'
+          )
+          $xml = $lines -join "`n"
+          Set-Content -Path Directory.Build.targets -Value $xml -Encoding utf8
+          Write-Host "== Directory.Build.targets =="
           Get-Content Directory.Build.targets
 
       - name: Build VCMarkersSA

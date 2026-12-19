@@ -78,6 +78,17 @@ inline float sq(float x) { return x * x; }
 bool ReplaceEntranceMarkers = false;
 bool MagentaMarkers = false;
 bool MarkersTransparency = false;
+// SA:MP safety
+bool EnableInSAMP = false;     // VCMarkers.ini [MAIN] EnableInSAMP=1 to force-enable in SA:MP
+bool g_IsSAMP = false;         // samp.dll detected
+bool g_ModActive = true;       // false = no hooks installed / render disabled
+int  g_RenderFaults = 0;       // number of caught crashes in render code
+static const int MAX_RENDER_FAULTS = 3;
+
+static bool DetectSAMP() { return GetModuleHandleA("samp.dll") != nullptr; }
+static void LoadSAMPSettings() {
+	EnableInSAMP = (GetPrivateProfileIntA("MAIN", "EnableInSAMP", 0, PLUGIN_PATH((char*)"VCMarkers.ini")) != 0);
+}
 
 class VCMarker : public C3dMarker
 {
@@ -104,7 +115,8 @@ public:
 	};
 
 	static void					Init(void);
-	static void					Render(void);
+	static void					Render(void);      // SEH-protected wrapper
+	static void					RenderImpl(void);  // actual rendering
 	// Last unused param removed
 	static void					PlaceMarkerSet(unsigned int nIndex, unsigned short markerID, CVector& vecPos, float fSize, unsigned char red, unsigned char green, unsigned char blue, unsigned char alpha, unsigned short pulsePeriod, float pulseFraction);
 	static void                 PlaceMarkerCone(int id, CVector& posn, float size, char r, char g, char b, int alpha, __int16 pulsePeriod, float pulseFraction, int type, char bEnableCollision);
@@ -170,7 +182,7 @@ VCMarkers::Init(void)
 	CTxdStore::PopCurrentTxd();
 }
 void
-VCMarkers::Render(void)
+VCMarkers::RenderImpl(void)
 {
 	int alphafunc;
 	C3dMarker* marker;
@@ -189,6 +201,11 @@ VCMarkers::Render(void)
 		CVector pos = marker->m_mat.GetPosition();
 		if (marker->m_bIsUsed) {
 			if (marker->m_fCameraRange < 150.0f || IgnoreRenderLimit || marker->m_nType == MARKER3D_TORUS) {
+				if (marker->m_pAtomic == nullptr) { // guard: null atomic -> null render callback
+					marker->m_bIsUsed = false;
+					marker->m_bMustBeRenderedThisFrame = false;
+					continue;
+				}
 				marker->Render();
 				if (marker->m_nType == MARKER3D_CYLINDER) {
 					marker->m_mat.RotateZ(DEGTORAD(marker->m_nRotateRate * CTimer::ms_fTimeStep));
@@ -241,9 +258,22 @@ VCMarkers::Render(void)
 			}
 			
 		}
+	}
+	DirectionArrowsDraw(); // was inside the loop (called once per marker slot); now once per frame
+	//RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTION, (void*)alphafunc);
+}
 
-		DirectionArrowsDraw();
-		//RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTION, (void*)alphafunc);
+// Crash-protected entry point: a fault inside the render code no longer kills the game.
+void VCMarkers::Render(void)
+{
+	if (!g_ModActive)
+		return;
+	__try {
+		RenderImpl();
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER) {
+		if (++g_RenderFaults >= MAX_RENDER_FAULTS)
+			g_ModActive = false; // keep the game alive, stop rendering markers
 	}
 }
 
@@ -357,9 +387,16 @@ void __declspec(naked) EnexMarkersColorBreak()
 class VCMarkersSA {
 public:
 	VCMarkersSA() {
-		// Добавьте здесь код инициализации плагина
+		// Plugin initialisation
 		Events::initGameEvent += []() {
 			using namespace Memory;
+			g_IsSAMP = DetectSAMP();
+			LoadSAMPSettings();
+			if (g_IsSAMP && !EnableInSAMP) {
+				// SA:MP detected: install nothing, so the game runs untouched
+				g_ModActive = false;
+				return;
+			}
 			VCMarkers::Init();
 			InjectHook(0x7269FA, VCMarkers::Init);
 			//InjectHook(0x7250B1, &VCMarker::Render);
@@ -406,11 +443,15 @@ public:
 			Patch(0x7232C1, &C3dMarkers::m_pRpClumpArray[MARKER3D_CONE]);	// marker 0 (user marker)*/
 		};
 		Events::reInitGameEvent += []() { // To reload ini file by loading your save file
+			if (!g_ModActive)
+				return;
 			ReplaceEntranceMarkers = (bool)GetPrivateProfileIntA("MAIN", "ReplaceEntranceMarkers", ReplaceEntranceMarkers, PLUGIN_PATH((char*)"VCMarkers.ini"));
 			MagentaMarkers = (bool)GetPrivateProfileIntA("MAIN", "MagentaMarkers", MagentaMarkers, PLUGIN_PATH((char*)"VCMarkers.ini"));
 			MarkersTransparency = (bool)GetPrivateProfileIntA("MAIN", "MarkersTransparency", MarkersTransparency, PLUGIN_PATH((char*)"VCMarkers.ini"));
 		};
 		movingThingsEvent += []() {
+			if (!g_ModActive)
+				return;
 			VCMarkers::Render();
 		};
 	}

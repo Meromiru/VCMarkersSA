@@ -1,5 +1,5 @@
 # Put this file at .github/workflows/build.yml in your fork of VCMarkersSA.
-# UNTESTED: paths inside plugin-sdk may need small adjustments.
+# Auto-detects project paths and configuration names. Prints diagnostics in the "Inspect" step.
 name: Build VCMarkersSA
 on: [workflow_dispatch, push]
 jobs:
@@ -14,15 +14,46 @@ jobs:
           repository: DK22Pac/plugin-sdk
           path: plugin-sdk
       - uses: microsoft/setup-msbuild@v2
+
+      - name: Inspect
+        shell: pwsh
+        run: |
+          Write-Host "== plugin-sdk top level =="
+          Get-ChildItem plugin-sdk | ForEach-Object Name
+          Write-Host "== all .sln / .vcxproj files =="
+          Get-ChildItem . -Recurse -Include *.sln,*.vcxproj | ForEach-Object FullName
+          Write-Host "== VCMarkersSA.sln configurations =="
+          Select-String -Path VCMarkersSA.sln -Pattern '\|' | ForEach-Object Line
+
       - name: Build plugin-sdk (plugin_sa)
         shell: pwsh
         run: |
-          $proj = Get-ChildItem plugin-sdk\plugin_sa -Filter *.vcxproj -Recurse | Select-Object -First 1
-          msbuild $proj.FullName /p:Configuration=Release /p:Platform=Win32 /p:PlatformToolset=v143 /m
+          $proj = Get-ChildItem plugin-sdk -Recurse -Filter 'plugin_sa*.vcxproj' | Select-Object -First 1
+          if (-not $proj) { throw "plugin_sa project not found - see Inspect step" }
+          [xml]$x = Get-Content $proj.FullName
+          $cfgs = @($x.Project.ItemGroup.ProjectConfiguration | ForEach-Object { $_.Include })
+          Write-Host "Project: $($proj.FullName)"
+          Write-Host "Configs: $($cfgs -join ', ')"
+          $pick = $cfgs | Where-Object { $_ -like 'Release*|Win32' } | Select-Object -First 1
+          if (-not $pick) { throw "No Release|Win32 config in plugin_sa" }
+          $cfg, $plat = $pick -split '\|'
+          msbuild $proj.FullName "/p:Configuration=$cfg" "/p:Platform=$plat" /p:PlatformToolset=v143 /m
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Build VCMarkersSA
-        run: msbuild VCMarkersSA.sln /p:Configuration=Release /p:Platform=Win32 /p:PlatformToolset=v143 /m
+        shell: pwsh
+        run: |
+          $m = Select-String -Path VCMarkersSA.sln -Pattern '^\s*(Release[^|=]*)\|(x86|Win32)\s*=' | Select-Object -First 1
+          if (-not $m) { throw "No Release x86/Win32 solution config - see Inspect step" }
+          $cfg = $m.Matches[0].Groups[1].Value.Trim()
+          $plat = $m.Matches[0].Groups[2].Value
+          Write-Host "Using $cfg|$plat"
+          msbuild VCMarkersSA.sln "/p:Configuration=$cfg" "/p:Platform=$plat" /p:PlatformToolset=v143 /m
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - uses: actions/upload-artifact@v4
         with:
           name: VCMarkersSA-asi
           path: |
             **/*.asi
+            **/*.dll

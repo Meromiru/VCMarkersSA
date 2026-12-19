@@ -1,4 +1,9 @@
+#define _USE_MATH_DEFINES
+#include <cmath>
 #include "plugin.h"
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
 #include "CTxdStore.h"
 #include "CCamera.h"
 #include "CCoronas.h"
@@ -40,23 +45,6 @@ CdeclEvent    <AddressList<0x53DF40, H_CALL>, PRIORITY_BEFORE, ArgPickNone, void
     ((_atomic)->renderCallBack(_atomic))
 #define RpAtomicRender(_atomic) \
     RpAtomicRenderMacro(_atomic)
-void
-PushRendergroup(const char* name)
-{
-	static WCHAR tmp[256];
-	MultiByteToWideChar(CP_ACP, MB_PRECOMPOSED, name, -1, tmp, sizeof(tmp));
-	D3DPERF_BeginEvent(0xFFFFFFFF, tmp);
-
-}
-
-void
-PopRendergroup(void)
-{
-	D3DPERF_EndEvent();
-}
-
-#define PUSH_RENDERGROUP(str) PushRendergroup(str)
-#define POP_RENDERGROUP() PopRendergroup()
 // Sphere colors and pulse settings
 // Blue
 #define SPHERE_MARKER_R (0)
@@ -71,6 +59,9 @@ PopRendergroup(void)
 #define SPHERE_MARKER_PULSE_PERIOD (2048)
 #define SPHERE_MARKER_PULSE_FRACTION (0.1f)
 // math stuff
+#ifdef PI
+#undef PI
+#endif
 #define PI (float)M_PI
 #define TWOPI (PI*2)
 inline float sq(float x) { return x * x; }

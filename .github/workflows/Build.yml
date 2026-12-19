@@ -47,7 +47,7 @@ jobs:
         run: |
           Write-Host "== VCMarkersSA.sln configurations =="
           Select-String -Path VCMarkersSA.sln -Pattern '\|' | ForEach-Object Line
-          $m = Select-String -Path VCMarkersSA.sln -Pattern '^\s*(Release[^|=]*)\|(x86|Win32)\s*=' | Select-Object -First 1
+          $m = Select-String -Path VCMarkersSA.sln -Pattern '^\s*([^|=]*Release[^|=]*)\|(x86|Win32)\s*=' | Select-Object -First 1
           if (-not $m) { throw "No Release x86/Win32 solution config - see list above" }
           $cfg = $m.Matches[0].Groups[1].Value.Trim()
           $plat = $m.Matches[0].Groups[2].Value

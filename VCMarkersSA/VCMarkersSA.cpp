@@ -4,6 +4,9 @@
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
 #endif
+#include <cstdio>
+#include <cstdarg>
+#include <tlhelp32.h>
 #include "CTxdStore.h"
 #include "CCamera.h"
 #include "CCoronas.h"
@@ -19,10 +22,7 @@
 #include <game_sa/CWorld.h>
 using namespace plugin;
 // Events for rendering markers (movingThingsEvent works, but it should be RenderSpecialFxEvent, but it doesn't work???)
-CdeclEvent    <AddressList<0x726AD0, H_CALL>, PRIORITY_AFTER, ArgPickNone, void()> RenderSpecialFxEvent;
-ThiscallEvent <AddressList<0x53E175, H_CALL>, PRIORITY_AFTER, ArgPickNone, void()> RenderEffectsEvent;
 CdeclEvent    <AddressList<0x717150, H_CALL>, PRIORITY_AFTER, ArgPickNone, void()> movingThingsEvent;
-CdeclEvent    <AddressList<0x53DF40, H_CALL>, PRIORITY_BEFORE, ArgPickNone, void()> RenderSceneEvent;
 // Some render ware stuff
 #define RpGeometryGetMaterialMacro(_geometry, _num)             \
     (((_geometry)->matList.materials)[(_num)])
@@ -76,9 +76,42 @@ bool g_ModActive = true;       // false = no hooks installed / render disabled
 int  g_RenderFaults = 0;       // number of caught crashes in render code
 static const int MAX_RENDER_FAULTS = 3;
 
-static bool DetectSAMP() { return GetModuleHandleA("samp.dll") != nullptr; }
+#define VCM_BUILD_TAG "samp-fix-r2"
+bool ForceDisable = false;     // VCMarkers.ini [MAIN] ForceDisable=1 -> never install anything
+static int g_LastException = 0;
+
+static void LogLine(const char* fmt, ...) {
+	FILE* f = fopen(PLUGIN_PATH((char*)"VCMarkersSA.log"), "a");
+	if (!f) return;
+	va_list ap;
+	va_start(ap, fmt);
+	vfprintf(f, fmt, ap);
+	va_end(ap);
+	fputc('\n', f);
+	fclose(f);
+}
+
+// Detects SA:MP (samp.dll) and open.mp (omp-client.dll); also logs every loaded module.
+static bool DetectSAMP() {
+	bool found = (GetModuleHandleA("samp.dll") != nullptr) || (GetModuleHandleA("omp-client.dll") != nullptr);
+	HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, GetCurrentProcessId());
+	if (snap != INVALID_HANDLE_VALUE) {
+		MODULEENTRY32W me;
+		me.dwSize = sizeof(me);
+		if (Module32FirstW(snap, &me)) {
+			do {
+				LogLine("  module: %ls", me.szExePath);
+				if (_wcsicmp(me.szModule, L"samp.dll") == 0 || _wcsicmp(me.szModule, L"omp-client.dll") == 0)
+					found = true;
+			} while (Module32NextW(snap, &me));
+		}
+		CloseHandle(snap);
+	}
+	return found;
+}
 static void LoadSAMPSettings() {
 	EnableInSAMP = (GetPrivateProfileIntA("MAIN", "EnableInSAMP", 0, PLUGIN_PATH((char*)"VCMarkers.ini")) != 0);
+	ForceDisable = (GetPrivateProfileIntA("MAIN", "ForceDisable", 0, PLUGIN_PATH((char*)"VCMarkers.ini")) != 0);
 }
 
 class VCMarker : public C3dMarker
@@ -262,9 +295,12 @@ void VCMarkers::Render(void)
 	__try {
 		RenderImpl();
 	}
-	__except (EXCEPTION_EXECUTE_HANDLER) {
-		if (++g_RenderFaults >= MAX_RENDER_FAULTS)
+	__except (g_LastException = GetExceptionCode(), EXCEPTION_EXECUTE_HANDLER) {
+		LogLine("render fault #%d, exception code 0x%08X", g_RenderFaults + 1, (unsigned)g_LastException);
+		if (++g_RenderFaults >= MAX_RENDER_FAULTS) {
 			g_ModActive = false; // keep the game alive, stop rendering markers
+			LogLine("too many faults - marker rendering disabled");
+		}
 	}
 }
 
@@ -379,15 +415,20 @@ class VCMarkersSA {
 public:
 	VCMarkersSA() {
 		// Plugin initialisation
+		LogLine("VCMarkersSA " VCM_BUILD_TAG " loaded");
 		Events::initGameEvent += []() {
 			using namespace Memory;
+			LogLine("=== VCMarkersSA " VCM_BUILD_TAG " : initGameEvent ===");
 			g_IsSAMP = DetectSAMP();
 			LoadSAMPSettings();
-			if (g_IsSAMP && !EnableInSAMP) {
-				// SA:MP detected: install nothing, so the game runs untouched
+			LogLine("SAMP/open.mp detected: %d, EnableInSAMP: %d, ForceDisable: %d", (int)g_IsSAMP, (int)EnableInSAMP, (int)ForceDisable);
+			if (ForceDisable || (g_IsSAMP && !EnableInSAMP)) {
+				// multiplayer client detected: install nothing, so the game runs untouched
 				g_ModActive = false;
+				LogLine("mod DISABLED, no hooks installed");
 				return;
 			}
+			LogLine("mod ENABLED, installing hooks");
 			VCMarkers::Init();
 			InjectHook(0x7269FA, VCMarkers::Init);
 			//InjectHook(0x7250B1, &VCMarker::Render);

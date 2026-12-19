@@ -1,12 +1,13 @@
 # Put this file at .github/workflows/build.yml in your fork of VCMarkersSA.
-# Auto-detects project paths and configuration names. Prints diagnostics in the "Inspect" step.
 name: Build VCMarkersSA
 on: [workflow_dispatch, push]
 jobs:
   build:
     runs-on: windows-2022
     env:
-      PLUGIN_SDK_DIR: ${{ github.workspace }}\plugin-sdk\
+      PLUGIN_SDK_DIR: ${{ github.workspace }}\plugin-sdk
+      # Some plugin-sdk project templates copy the result to $(GTA_SA_DIR); point it to a scratch folder.
+      GTA_SA_DIR: ${{ github.workspace }}\gta_sa_out
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
@@ -15,21 +16,20 @@ jobs:
           path: plugin-sdk
       - uses: microsoft/setup-msbuild@v2
 
-      - name: Inspect
+      - name: Generate plugin-sdk projects (premake)
         shell: pwsh
         run: |
-          Write-Host "== plugin-sdk top level =="
-          Get-ChildItem plugin-sdk | ForEach-Object Name
-          Write-Host "== all .sln / .vcxproj files =="
-          Get-ChildItem . -Recurse -Include *.sln,*.vcxproj | ForEach-Object FullName
-          Write-Host "== VCMarkersSA.sln configurations =="
-          Select-String -Path VCMarkersSA.sln -Pattern '\|' | ForEach-Object Line
+          New-Item -ItemType Directory -Force -Path $env:GTA_SA_DIR | Out-Null
+          & "$env:PLUGIN_SDK_DIR\tools\premake\premake5.exe" vs2022 "--file=$env:PLUGIN_SDK_DIR\tools\premake\premake5.lua"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host "== generated projects =="
+          Get-ChildItem plugin-sdk -Recurse -Include *.sln,*.vcxproj | ForEach-Object FullName
 
-      - name: Build plugin-sdk (plugin_sa)
+      - name: Build plugin-sdk (plugin_sa, Release Win32)
         shell: pwsh
         run: |
           $proj = Get-ChildItem plugin-sdk -Recurse -Filter 'plugin_sa*.vcxproj' | Select-Object -First 1
-          if (-not $proj) { throw "plugin_sa project not found - see Inspect step" }
+          if (-not $proj) { throw "plugin_sa project was not generated - see the step above" }
           [xml]$x = Get-Content $proj.FullName
           $cfgs = @($x.Project.ItemGroup.ProjectConfiguration | ForEach-Object { $_.Include })
           Write-Host "Project: $($proj.FullName)"
@@ -39,12 +39,16 @@ jobs:
           $cfg, $plat = $pick -split '\|'
           msbuild $proj.FullName "/p:Configuration=$cfg" "/p:Platform=$plat" /p:PlatformToolset=v143 /m
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host "== built libs =="
+          Get-ChildItem plugin-sdk\output -Recurse -Filter *.lib -ErrorAction SilentlyContinue | ForEach-Object FullName
 
       - name: Build VCMarkersSA
         shell: pwsh
         run: |
+          Write-Host "== VCMarkersSA.sln configurations =="
+          Select-String -Path VCMarkersSA.sln -Pattern '\|' | ForEach-Object Line
           $m = Select-String -Path VCMarkersSA.sln -Pattern '^\s*(Release[^|=]*)\|(x86|Win32)\s*=' | Select-Object -First 1
-          if (-not $m) { throw "No Release x86/Win32 solution config - see Inspect step" }
+          if (-not $m) { throw "No Release x86/Win32 solution config - see list above" }
           $cfg = $m.Matches[0].Groups[1].Value.Trim()
           $plat = $m.Matches[0].Groups[2].Value
           Write-Host "Using $cfg|$plat"
@@ -55,5 +59,7 @@ jobs:
         with:
           name: VCMarkersSA-asi
           path: |
-            **/*.asi
-            **/*.dll
+            VCMarkersSA/**/*.asi
+            **/Release/*.asi
+            gta_sa_out/**
+            **/Release/*.dll
